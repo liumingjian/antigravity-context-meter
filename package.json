@@ -2,7 +2,7 @@
   "name": "antigravity-context-meter",
   "displayName": "Antigravity Context Meter",
   "description": "Display live Antigravity IDE conversation context usage in the VS Code status bar.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "liumingjian",
   "license": "MIT",
   "repository": {

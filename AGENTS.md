@@ -7,9 +7,10 @@ VS Code / Antigravity IDE extension that displays live Antigravity conversation 
 - `src/types.ts`: Domain types for parsed transcripts, conversations, tracking state, and configuration.
 - `src/models.ts`: Built-in model context window lookup table and user override resolution (exact match, then longest prefix, then fallback default).
 - `src/transcriptParser.ts`: Pure incremental JSONL parser for `transcript.jsonl`, top-level conversation detection (`lines[0].type === "USER_INPUT"`), prompt preview extraction, workspace path hint extraction, and `CHECKPOINT` compaction state handling.
-- `src/brainScanner.ts`: Filesystem scanner with incremental per-conversation byte-offset caching, subagent `workspaceUris` loading, workspace heuristic matching, and active conversation selection.
+- `src/brainScanner.ts`: Filesystem scanner with incremental per-conversation byte-offset caching, subagent `workspaceUris` loading, active-session selection (IDE workspace state first, tiered workspace heuristic fallback), and recent conversation indexing.
+- `src/workspaceState.ts`: Read-only reader for the current window's VS Code `workspaceStorage/<hash>/state.vscdb` (`google.google-antigravity` -> `lastConversationId`) using built-in `node:sqlite` with `sqlite3` CLI fallback.
 - `src/formatting.ts`: Token/percentage/relative-time formatting, status bar view-model generation, Markdown hover tooltip builder, and clipboard summary formatting.
-- `src/watcher.ts`: Recursive/targeted `fs.watch` coordinator with debounce and lightweight mtime fallback polling.
+- `src/watcher.ts`: Recursive/targeted `fs.watch` coordinator for brain transcripts and workspace `state.vscdb`, with debounce and lightweight fallback polling.
 - `src/extension.ts`: VS Code extension entry point, `StatusBarItem` rendering, QuickPick conversation switcher/pinner, commands, and configuration listeners.
 
 ## Key Invariants
@@ -17,7 +18,7 @@ VS Code / Antigravity IDE extension that displays live Antigravity conversation 
 - **Additive token semantics**: In Antigravity `PLANNER_RESPONSE` entries, `input_tokens` is uncached input only. Real context window fill is `input_tokens + cache_read_tokens`.
 - **Compaction honesty**: `CHECKPOINT` entries record the pre-compaction context fed into the summarizer. Never display `CHECKPOINT` token counts as current fill; show `Compacted` until a subsequent `PLANNER_RESPONSE` arrives.
 - **Top-level only**: Only track conversations whose first transcript line is `type: "USER_INPUT"` (excludes subagent conversations starting with `SYSTEM_MESSAGE` or `EPHEMERAL_MESSAGE`).
-- **Zero-intrusion data access**: Read documented local transcript files only (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` and sibling `.system_generated/subagents/*.json`). Do not modify `~/.gemini/config/hooks.json` or probe internal IDE services.
+- **Zero-intrusion data access**: Read local files only (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`, sibling `.system_generated/subagents/*.json`, and read-only access to the current window's VS Code `workspaceStorage/<hash>/state.vscdb` for `google.google-antigravity.lastConversationId`). Do not modify `~/.gemini/config/hooks.json` or probe internal IDE services.
 
 ## Commands
 

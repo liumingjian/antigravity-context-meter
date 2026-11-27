@@ -8,9 +8,11 @@ import {
   type TranscriptParseState,
 } from './transcriptParser.js';
 import type { ConversationRecord, SelectionResult } from './types.js';
+import type { WorkspaceActiveSessionState } from './workspaceState.js';
 
-const DEFAULT_MAX_CONVERSATIONS = 80;
+const DEFAULT_MAX_CONVERSATIONS = 150;
 const PROBE_READ_BYTES = 16 * 1024;
+const PENDING_SESSION_FRESHNESS_TOLERANCE_MS = 10_000;
 
 interface CachedConversation {
   id: string;
@@ -26,6 +28,7 @@ interface CachedConversation {
 
 export interface ScanOptions {
   pinnedConversationId: string | null;
+  activeWorkspaceSession?: WorkspaceActiveSessionState;
   fallbackToLatest: boolean;
   maxConversations?: number;
 }
@@ -86,46 +89,97 @@ export function isPathWithinDirectory(
   return normCandidate.startsWith(prefix);
 }
 
-export function matchConversationToWorkspaces(
+/**
+ * Returns workspace match confidence tier:
+ *   4 = explicit subagent workspaceUris match (authoritative)
+ *   3 = active document match from <ADDITIONAL_METADATA>
+ *   2 = other open document match from <ADDITIONAL_METADATA>
+ *   1 = tool call path match (weakest; skipped if explicitWorkspaces already pin another workspace)
+ *   0 = no match
+ */
+export function getWorkspaceMatchTier(
   record: ConversationRecord,
   workspaceFolders: string[],
   caseInsensitive: boolean = process.platform === 'darwin' || process.platform === 'win32',
-): boolean {
+): number {
   if (workspaceFolders.length === 0) {
-    return false;
+    return 0;
   }
 
   // Subagent metadata records authoritative workspaceUris for the parent conversation.
   if (record.explicitWorkspaces.length > 0) {
-    return record.explicitWorkspaces.some((workspacePath) =>
+    const matchesExplicit = record.explicitWorkspaces.some((workspacePath) =>
       workspaceFolders.some(
         (folder) =>
           isPathWithinDirectory(workspacePath, folder, caseInsensitive) ||
           isPathWithinDirectory(folder, workspacePath, caseInsensitive),
       ),
     );
+    return matchesExplicit ? 4 : 0;
+  }
+
+  for (const activeDocPath of record.activeDocPaths) {
+    if (
+      workspaceFolders.some((folder) => isPathWithinDirectory(activeDocPath, folder, caseInsensitive))
+    ) {
+      return 3;
+    }
   }
 
   for (const docPath of record.openDocPaths) {
     if (workspaceFolders.some((folder) => isPathWithinDirectory(docPath, folder, caseInsensitive))) {
-      return true;
+      return 2;
     }
   }
 
   for (const toolPath of record.toolCallPaths) {
     if (workspaceFolders.some((folder) => isPathWithinDirectory(toolPath, folder, caseInsensitive))) {
-      return true;
+      return 1;
     }
   }
 
-  return false;
+  return 0;
+}
+
+export function matchConversationToWorkspaces(
+  record: ConversationRecord,
+  workspaceFolders: string[],
+  caseInsensitive: boolean = process.platform === 'darwin' || process.platform === 'win32',
+): boolean {
+  return getWorkspaceMatchTier(record, workspaceFolders, caseInsensitive) > 0;
+}
+
+function createPendingConversationRecord(
+  conversationId: string,
+  brainDir: string | undefined,
+  updatedAtMs: number,
+): ConversationRecord {
+  const dirPath = brainDir ? path.join(brainDir, conversationId) : conversationId;
+  return {
+    id: conversationId,
+    dirPath,
+    transcriptPath: path.join(dirPath, '.system_generated', 'logs', 'transcript.jsonl'),
+    isTopLevel: true,
+    firstPromptPreview: '',
+    explicitWorkspaces: [],
+    activeDocPaths: [],
+    openDocPaths: [],
+    toolCallPaths: [],
+    latestUsage: null,
+    compactedAfterLatestUsage: false,
+    lastCheckpointAtMs: null,
+    turnCount: 0,
+    compactionCount: 0,
+    lastActivityAtMs: updatedAtMs,
+  };
 }
 
 export function selectActiveConversation(
   topLevelConversations: ConversationRecord[],
   workspaceFolders: string[],
-  options: Pick<ScanOptions, 'pinnedConversationId' | 'fallbackToLatest'>,
+  options: Pick<ScanOptions, 'pinnedConversationId' | 'activeWorkspaceSession' | 'fallbackToLatest'>,
   caseInsensitive: boolean = process.platform === 'darwin' || process.platform === 'win32',
+  brainDir?: string,
 ): SelectionResult {
   const sorted = [...topLevelConversations].sort((a, b) => {
     if (b.lastActivityAtMs !== a.lastActivityAtMs) {
@@ -135,9 +189,21 @@ export function selectActiveConversation(
   });
 
   const matchedIds = new Set<string>();
+  let bestWorkspaceMatch: ConversationRecord | null = null;
+  let bestWorkspaceTier = 0;
+
   for (const convo of sorted) {
-    if (matchConversationToWorkspaces(convo, workspaceFolders, caseInsensitive)) {
-      matchedIds.add(convo.id);
+    const tier = getWorkspaceMatchTier(convo, workspaceFolders, caseInsensitive);
+    if (tier > 0) {
+      // Avoid showing a misleading Workspace badge when a conversation's active doc belongs
+      // to another workspace and it only touched this workspace via a cross-repo tool call.
+      if (tier >= 2 || convo.activeDocPaths.length === 0) {
+        matchedIds.add(convo.id);
+      }
+      if (tier > bestWorkspaceTier) {
+        bestWorkspaceTier = tier;
+        bestWorkspaceMatch = convo;
+      }
     }
   }
 
@@ -153,11 +219,51 @@ export function selectActiveConversation(
     }
   }
 
-  const workspaceMatch = sorted.find((c) => matchedIds.has(c.id)) ?? null;
-  if (workspaceMatch) {
+  const activeSession = options.activeWorkspaceSession;
+  if (activeSession && activeSession.kind === 'available') {
+    if (activeSession.conversationId) {
+      const ideActive = sorted.find((c) => c.id === activeSession.conversationId) ?? null;
+      if (ideActive) {
+        return {
+          mode: 'auto-active',
+          active: ideActive,
+          recentTopLevel: sorted,
+          matchedIds,
+        };
+      }
+
+      // If the IDE just created or switched to a fresh conversation with no transcript yet,
+      // render a pending placeholder instead of showing an unrelated older session's usage.
+      const newestActivityMs = sorted[0]?.lastActivityAtMs ?? 0;
+      if (
+        sorted.length === 0 ||
+        activeSession.updatedAtMs >= newestActivityMs - PENDING_SESSION_FRESHNESS_TOLERANCE_MS
+      ) {
+        return {
+          mode: 'auto-active',
+          active: createPendingConversationRecord(
+            activeSession.conversationId,
+            brainDir,
+            activeSession.updatedAtMs,
+          ),
+          recentTopLevel: sorted,
+          matchedIds,
+        };
+      }
+    } else if (activeSession.explicitEmpty) {
+      return {
+        mode: 'none',
+        active: null,
+        recentTopLevel: sorted,
+        matchedIds,
+      };
+    }
+  }
+
+  if (bestWorkspaceMatch) {
     return {
       mode: 'auto-workspace',
-      active: workspaceMatch,
+      active: bestWorkspaceMatch,
       recentTopLevel: sorted,
       matchedIds,
     };
@@ -331,13 +437,17 @@ export class BrainScanner {
     candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     const selectedCandidates = candidates.slice(0, maxConversations);
-    if (
-      options.pinnedConversationId &&
-      !selectedCandidates.some((c) => c.id === options.pinnedConversationId)
-    ) {
-      const pinnedCandidate = candidates.find((c) => c.id === options.pinnedConversationId);
-      if (pinnedCandidate) {
-        selectedCandidates.push(pinnedCandidate);
+    const activeSessionId =
+      options.activeWorkspaceSession?.kind === 'available'
+        ? options.activeWorkspaceSession.conversationId
+        : null;
+
+    for (const priorityId of [options.pinnedConversationId, activeSessionId]) {
+      if (priorityId && !selectedCandidates.some((c) => c.id === priorityId)) {
+        const priorityCandidate = candidates.find((c) => c.id === priorityId);
+        if (priorityCandidate) {
+          selectedCandidates.push(priorityCandidate);
+        }
       }
     }
 
@@ -352,7 +462,13 @@ export class BrainScanner {
       topLevelRecords.push(this.toConversationRecord(cached));
     }
 
-    return selectActiveConversation(topLevelRecords, workspaceFolders, options);
+    return selectActiveConversation(
+      topLevelRecords,
+      workspaceFolders,
+      options,
+      process.platform === 'darwin' || process.platform === 'win32',
+      this.brainDir,
+    );
   }
 
   private async syncCandidate(candidate: {
@@ -436,6 +552,7 @@ export class BrainScanner {
       isTopLevel: ps.isTopLevel === true,
       firstPromptPreview: ps.firstPromptPreview,
       explicitWorkspaces: [...cached.explicitWorkspaces],
+      activeDocPaths: Array.from(ps.activeDocPaths),
       openDocPaths: Array.from(ps.openDocPaths),
       toolCallPaths: Array.from(ps.toolCallPaths),
       latestUsage: ps.latestUsage,

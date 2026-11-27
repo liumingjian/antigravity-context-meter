@@ -7,7 +7,7 @@ export interface BrainWatcherOptions {
 }
 
 const DEFAULT_DEBOUNCE_MS = 250;
-const DEFAULT_POLL_INTERVAL_MS = 3_000;
+const DEFAULT_POLL_INTERVAL_MS = 2_000;
 
 function isRelevantFilename(filename: string | Buffer | null): boolean {
   if (!filename) {
@@ -27,6 +27,19 @@ function isRelevantFilename(filename: string | Buffer | null): boolean {
   return true;
 }
 
+function isRelevantStateDbFilename(filename: string | Buffer | null, dbBasename: string): boolean {
+  if (!filename) {
+    return true;
+  }
+  const base = path.basename(filename.toString());
+  return (
+    base === dbBasename ||
+    base === `${dbBasename}-wal` ||
+    base === `${dbBasename}-journal` ||
+    base === `${dbBasename}-shm`
+  );
+}
+
 export class BrainWatcher {
   private brainDir: string;
   private readonly onChange: () => void;
@@ -36,6 +49,8 @@ export class BrainWatcher {
   private rootWatcher: fs.FSWatcher | null = null;
   private activeLogWatcher: fs.FSWatcher | null = null;
   private activeLogDir: string | null = null;
+  private stateDbWatcher: fs.FSWatcher | null = null;
+  private stateDbPath: string | null = null;
   private debounceTimer: NodeJS.Timeout | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
   private disposed = false;
@@ -59,6 +74,9 @@ export class BrainWatcher {
         }
         if (!this.rootWatcher) {
           this.attachRootWatcher();
+        }
+        if (this.stateDbPath && !this.stateDbWatcher) {
+          this.attachStateDbWatcher();
         }
         this.onChange();
       }, this.pollIntervalMs);
@@ -104,6 +122,20 @@ export class BrainWatcher {
     }
   }
 
+  watchWorkspaceState(stateDbPath: string | null): void {
+    if (this.disposed) {
+      return;
+    }
+    if (stateDbPath === this.stateDbPath && this.stateDbWatcher) {
+      return;
+    }
+    this.closeStateDbWatcher();
+    this.stateDbPath = stateDbPath;
+    if (stateDbPath) {
+      this.attachStateDbWatcher();
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     if (this.debounceTimer) {
@@ -116,6 +148,7 @@ export class BrainWatcher {
     }
     this.closeRootWatcher();
     this.closeActiveLogWatcher();
+    this.closeStateDbWatcher();
   }
 
   private scheduleChange(): void {
@@ -193,5 +226,40 @@ export class BrainWatcher {
       this.activeLogWatcher = null;
     }
     this.activeLogDir = null;
+  }
+
+  private attachStateDbWatcher(): void {
+    this.closeStateDbWatcher();
+    if (!this.stateDbPath) {
+      return;
+    }
+    const targetDir = path.dirname(this.stateDbPath);
+    const dbBasename = path.basename(this.stateDbPath);
+    if (!fs.existsSync(targetDir)) {
+      return;
+    }
+    try {
+      this.stateDbWatcher = fs.watch(targetDir, (_eventType, filename) => {
+        if (isRelevantStateDbFilename(filename, dbBasename)) {
+          this.scheduleChange();
+        }
+      });
+      this.stateDbWatcher.on('error', () => {
+        this.closeStateDbWatcher();
+      });
+    } catch {
+      this.stateDbWatcher = null;
+    }
+  }
+
+  private closeStateDbWatcher(): void {
+    if (this.stateDbWatcher) {
+      try {
+        this.stateDbWatcher.close();
+      } catch {
+        // Ignore watcher close errors
+      }
+      this.stateDbWatcher = null;
+    }
   }
 }

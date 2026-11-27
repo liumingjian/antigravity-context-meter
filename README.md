@@ -6,9 +6,9 @@ A lightweight VS Code / Antigravity IDE extension that displays live Antigravity
 
 - **Clean status bar readout**: Displays latest context window fill and percentage (`37.5k (4.0%)`) on the right side of the status bar with dynamic threshold styling (`<60%` default theme color, `60%–80%` warning yellow, `≥80%` high-contrast error red).
 - **Accurate token accounting**: Reads local Antigravity `transcript.jsonl` files incrementally, computing real context fill (`input_tokens + cache_read_tokens`), excluding subagent threads, and showing `Compacted` right after a `CHECKPOINT` until the next model turn.
-- **Zero-intrusion auto-tracking**: Watches `~/.gemini/antigravity/brain/` directly without modifying Antigravity hooks or probing internal services. Matches the active workspace heuristically and falls back to the latest active conversation when no path hint is present.
+- **Zero-intrusion auto-tracking**: Reads the current window's active Antigravity session directly from VS Code workspace state (`state.vscdb`, read-only) so switching conversations in the sidebar updates the status bar immediately — with tiered workspace-path matching and global-latest fallback when running outside Antigravity IDE.
 - **Rich tooltip & QuickPick controls**:
-  - Hover to inspect tracking mode (`Auto · Workspace` / `Auto · Latest` / `Pinned`), model & window limit, uncached vs. cached tokens and cache hit rate, last output tokens, turn/compaction counts, and last update time.
+  - Hover to inspect tracking mode (`Auto · Active` / `Auto · Workspace` / `Auto · Latest` / `Pinned`), model & window limit, uncached vs. cached tokens and cache hit rate, last output tokens, turn/compaction counts, and last update time.
   - Click to pin a specific conversation for the current window session, return to `Auto`, refresh, open `transcript.jsonl`, or copy a compact summary.
 
 ## Configuration

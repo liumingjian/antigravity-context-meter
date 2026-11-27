@@ -15,6 +15,7 @@ export interface ConversationRecord {
   isTopLevel: boolean;
   firstPromptPreview: string;
   explicitWorkspaces: string[];
+  activeDocPaths: string[];
   openDocPaths: string[];
   toolCallPaths: string[];
   latestUsage: PlannerUsage | null;
@@ -25,7 +26,7 @@ export interface ConversationRecord {
   lastActivityAtMs: number;
 }
 
-export type TrackingMode = 'pinned' | 'auto-workspace' | 'auto-latest' | 'none';
+export type TrackingMode = 'pinned' | 'auto-active' | 'auto-workspace' | 'auto-latest' | 'none';
 
 export interface SelectionResult {
   mode: TrackingMode;

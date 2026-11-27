@@ -231,4 +231,210 @@ describe('BrainScanner', () => {
     expect(third.active?.firstPromptPreview).toBe('Rewritten');
     expect(third.active?.latestUsage).toBeNull();
   });
+
+  it('prefers direct active/open document matches over cross-repo toolCallPaths matches', async () => {
+    const brainDir = await makeTempBrain();
+
+    // Newer conversation from home repo that read a file in ora2dws (no subagent metadata)
+    await writeTranscript(brainDir, 'convo-home-cross-read', [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-11-27T05:00:00Z',
+        content: [
+          '<USER_REQUEST>Compare repos from home</USER_REQUEST>',
+          '<ADDITIONAL_METADATA>',
+          'Active Document: /Users/lmj/repos/home/AGENTS.md',
+          '</ADDITIONAL_METADATA>',
+        ].join('\n'),
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-11-27T05:00:10Z',
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 10_000,
+        cache_read_tokens: 250_000,
+        output_tokens: 300,
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/Users/lmj/repos/ora2dws/build.gradle"' } },
+        ],
+      },
+    ]);
+
+    // Older conversation genuinely owned by ora2dws (active doc inside ora2dws)
+    await writeTranscript(brainDir, 'convo-ora2dws-real', [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-11-27T04:00:00Z',
+        content: [
+          '<USER_REQUEST>Fix ora2dws job</USER_REQUEST>',
+          '<ADDITIONAL_METADATA>',
+          'Active Document: /Users/lmj/repos/ora2dws/build.gradle',
+          '</ADDITIONAL_METADATA>',
+        ].join('\n'),
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-11-27T04:00:10Z',
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 5_000,
+        cache_read_tokens: 40_000,
+        output_tokens: 200,
+      },
+    ]);
+
+    const scanner = new BrainScanner(brainDir);
+    const result = await scanner.scan(['/Users/lmj/repos/ora2dws'], {
+      pinnedConversationId: null,
+      fallbackToLatest: true,
+    });
+    expect(result.mode).toBe('auto-workspace');
+    expect(result.active?.id).toBe('convo-ora2dws-real');
+    expect(result.active?.latestUsage?.totalContextTokens).toBe(45_000);
+    expect(result.matchedIds.has('convo-ora2dws-real')).toBe(true);
+    expect(result.matchedIds.has('convo-home-cross-read')).toBe(false);
+  });
+
+  it('follows active IDE workspace session across conversation switches, new sessions, and stale IDs', async () => {
+    const brainDir = await makeTempBrain();
+
+    await writeTranscript(brainDir, 'convo-older', [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-11-27T04:00:00Z',
+        content: [
+          '<USER_REQUEST>Older session</USER_REQUEST>',
+          '<ADDITIONAL_METADATA>',
+          'Active Document: /Users/lmj/repos/home/AGENTS.md',
+          '</ADDITIONAL_METADATA>',
+        ].join('\n'),
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-11-27T04:00:10Z',
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 5_000,
+        cache_read_tokens: 20_000,
+        output_tokens: 200,
+      },
+    ]);
+
+    await writeTranscript(brainDir, 'convo-newer', [
+      {
+        step_index: 0,
+        type: 'USER_INPUT',
+        created_at: '2026-11-27T05:00:00Z',
+        content: [
+          '<USER_REQUEST>Newer session</USER_REQUEST>',
+          '<ADDITIONAL_METADATA>',
+          'Active Document: /Users/lmj/repos/home/AGENTS.md',
+          '</ADDITIONAL_METADATA>',
+        ].join('\n'),
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-11-27T05:00:10Z',
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 15_000,
+        cache_read_tokens: 70_000,
+        output_tokens: 400,
+      },
+    ]);
+
+    const scanner = new BrainScanner(brainDir);
+
+    // Switching in IDE to older conversation updates active session even when maxConversations=1
+    const viewingOlder = await scanner.scan(['/Users/lmj/repos/home'], {
+      pinnedConversationId: null,
+      activeWorkspaceSession: {
+        kind: 'available',
+        conversationId: 'convo-older',
+        explicitEmpty: false,
+        updatedAtMs: Date.parse('2026-11-27T05:05:00Z'),
+      },
+      fallbackToLatest: true,
+      maxConversations: 1,
+    });
+    expect(viewingOlder.mode).toBe('auto-active');
+    expect(viewingOlder.active?.id).toBe('convo-older');
+    expect(viewingOlder.active?.latestUsage?.totalContextTokens).toBe(25_000);
+
+    // Switching in IDE to newer conversation switches usage immediately
+    const viewingNewer = await scanner.scan(['/Users/lmj/repos/home'], {
+      pinnedConversationId: null,
+      activeWorkspaceSession: {
+        kind: 'available',
+        conversationId: 'convo-newer',
+        explicitEmpty: false,
+        updatedAtMs: Date.parse('2026-11-27T05:06:00Z'),
+      },
+      fallbackToLatest: true,
+    });
+    expect(viewingNewer.mode).toBe('auto-active');
+    expect(viewingNewer.active?.id).toBe('convo-newer');
+    expect(viewingNewer.active?.latestUsage?.totalContextTokens).toBe(85_000);
+
+    // Brand-new unsent conversation ID shows pending (-- (0.0%)) instead of stale tokens
+    const freshPending = await scanner.scan(['/Users/lmj/repos/home'], {
+      pinnedConversationId: null,
+      activeWorkspaceSession: {
+        kind: 'available',
+        conversationId: 'convo-brand-new',
+        explicitEmpty: false,
+        updatedAtMs: Date.parse('2026-11-27T05:10:00Z'),
+      },
+      fallbackToLatest: true,
+    });
+    expect(freshPending.mode).toBe('auto-active');
+    expect(freshPending.active?.id).toBe('convo-brand-new');
+    expect(freshPending.active?.latestUsage).toBeNull();
+
+    // Explicitly cleared active session shows no active session (-- (0.0%))
+    const clearedSession = await scanner.scan(['/Users/lmj/repos/home'], {
+      pinnedConversationId: null,
+      activeWorkspaceSession: {
+        kind: 'available',
+        conversationId: null,
+        explicitEmpty: true,
+        updatedAtMs: Date.parse('2026-11-27T05:11:00Z'),
+      },
+      fallbackToLatest: true,
+    });
+    expect(clearedSession.mode).toBe('none');
+    expect(clearedSession.active).toBeNull();
+
+    // Stale deleted ID from an older state.vscdb falls back cleanly to workspace heuristic
+    const staleDeleted = await scanner.scan(['/Users/lmj/repos/home'], {
+      pinnedConversationId: null,
+      activeWorkspaceSession: {
+        kind: 'available',
+        conversationId: 'convo-deleted-long-ago',
+        explicitEmpty: false,
+        updatedAtMs: Date.parse('2026-11-27T03:00:00Z'),
+      },
+      fallbackToLatest: true,
+    });
+    expect(staleDeleted.mode).toBe('auto-workspace');
+    expect(staleDeleted.active?.id).toBe('convo-newer');
+
+    // Manual pin still takes precedence over active IDE session
+    const manualPin = await scanner.scan(['/Users/lmj/repos/home'], {
+      pinnedConversationId: 'convo-older',
+      activeWorkspaceSession: {
+        kind: 'available',
+        conversationId: 'convo-newer',
+        explicitEmpty: false,
+        updatedAtMs: Date.parse('2026-11-27T05:12:00Z'),
+      },
+      fallbackToLatest: true,
+    });
+    expect(manualPin.mode).toBe('pinned');
+    expect(manualPin.active?.id).toBe('convo-older');
+  });
 });

@@ -6,7 +6,7 @@ const context = await esbuild.context({
   entryPoints: ['src/extension.ts'],
   bundle: true,
   outfile: 'dist/extension.js',
-  external: ['vscode'],
+  external: ['vscode', 'node:sqlite'],
   format: 'cjs',
   platform: 'node',
   target: 'node20',

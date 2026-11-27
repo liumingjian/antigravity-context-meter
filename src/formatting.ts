@@ -75,6 +75,8 @@ export function formatTrackingModeLabel(mode: TrackingMode): string {
   switch (mode) {
     case 'pinned':
       return 'Pinned';
+    case 'auto-active':
+      return 'Auto · Active';
     case 'auto-workspace':
       return 'Auto · Workspace';
     case 'auto-latest':

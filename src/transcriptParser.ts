@@ -4,6 +4,7 @@ export interface TranscriptParseState {
   linesProcessed: number;
   isTopLevel: boolean | null;
   firstPromptPreview: string;
+  activeDocPaths: Set<string>;
   openDocPaths: Set<string>;
   toolCallPaths: Set<string>;
   latestUsage: PlannerUsage | null;
@@ -33,6 +34,7 @@ export function createTranscriptParseState(): TranscriptParseState {
     linesProcessed: 0,
     isTopLevel: null,
     firstPromptPreview: '',
+    activeDocPaths: new Set<string>(),
     openDocPaths: new Set<string>(),
     toolCallPaths: new Set<string>(),
     latestUsage: null,
@@ -123,14 +125,20 @@ export function extractPromptPreview(content: string): string {
   return `${collapsed.slice(0, MAX_PROMPT_PREVIEW_LENGTH - 1).trimEnd()}…`;
 }
 
-export function extractOpenDocPaths(content: string): string[] {
+export interface ExtractedDocPaths {
+  activeDocs: string[];
+  allDocs: string[];
+}
+
+export function extractDocPaths(content: string): ExtractedDocPaths {
   if (!content) {
-    return [];
+    return { activeDocs: [], allDocs: [] };
   }
 
   const metadataMatch = /<ADDITIONAL_METADATA>([\s\S]*?)<\/ADDITIONAL_METADATA>/i.exec(content);
   const section = metadataMatch ? metadataMatch[1] : content;
-  const results: string[] = [];
+  const activeDocs: string[] = [];
+  const allDocs: string[] = [];
   const lines = section.split(/\r?\n/);
 
   let inOpenDocsList = false;
@@ -145,7 +153,8 @@ export function extractOpenDocPaths(content: string): string[] {
     if (activeDocMatch) {
       const candidate = normalizeCandidatePath(activeDocMatch[1]);
       if (candidate) {
-        results.push(candidate);
+        activeDocs.push(candidate);
+        allDocs.push(candidate);
       }
       inOpenDocsList = false;
       continue;
@@ -161,7 +170,7 @@ export function extractOpenDocPaths(content: string): string[] {
       if (bulletMatch) {
         const candidate = normalizeCandidatePath(bulletMatch[1]);
         if (candidate) {
-          results.push(candidate);
+          allDocs.push(candidate);
         }
       } else {
         inOpenDocsList = false;
@@ -169,7 +178,11 @@ export function extractOpenDocPaths(content: string): string[] {
     }
   }
 
-  return results;
+  return { activeDocs, allDocs };
+}
+
+export function extractOpenDocPaths(content: string): string[] {
+  return extractDocPaths(content).allDocs;
 }
 
 function extractToolCallPaths(toolCalls: unknown, target: Set<string>): void {
@@ -225,7 +238,11 @@ export function applyTranscriptRecord(
     if (!state.firstPromptPreview && content) {
       state.firstPromptPreview = extractPromptPreview(content);
     }
-    for (const docPath of extractOpenDocPaths(content)) {
+    const { activeDocs, allDocs } = extractDocPaths(content);
+    for (const docPath of activeDocs) {
+      state.activeDocPaths.add(docPath);
+    }
+    for (const docPath of allDocs) {
       state.openDocPaths.add(docPath);
     }
     return;

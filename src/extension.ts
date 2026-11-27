@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { BrainScanner } from './brainScanner.js';
 import {
@@ -9,10 +10,17 @@ import {
 import { DEFAULT_CONTEXT_WINDOW } from './models.js';
 import type { MeterConfig, SelectionResult, StatusBarViewModel } from './types.js';
 import { BrainWatcher } from './watcher.js';
+import {
+  resolveWorkspaceStateDbPath,
+  WorkspaceStateReader,
+  type WorkspaceActiveSessionState,
+} from './workspaceState.js';
 
 const CONFIG_SECTION = 'antigravityContextMeter';
 const STATUS_BAR_ID = 'antigravityContextMeter.status';
 const MAX_QUICK_PICK_CONVERSATIONS = 15;
+const STATE_RETRY_DELAY_MS = 300;
+const MAX_STATE_RETRIES = 3;
 
 interface MenuQuickPickItem extends vscode.QuickPickItem {
   action?:
@@ -87,8 +95,14 @@ export function activate(context: vscode.ExtensionContext): void {
   let disposed = false;
   let refreshInFlight = false;
   let refreshQueued = false;
+  let lastGoodWorkspaceSession: WorkspaceActiveSessionState = { kind: 'unavailable' };
+  let stateRetryTimer: NodeJS.Timeout | null = null;
+  let stateRetryCount = 0;
 
   const scanner = new BrainScanner(config.brainDir);
+  const stateReader = new WorkspaceStateReader(
+    resolveWorkspaceStateDbPath(context.storageUri?.fsPath),
+  );
 
   const statusBarItem = vscode.window.createStatusBarItem(
     STATUS_BAR_ID,
@@ -102,6 +116,27 @@ export function activate(context: vscode.ExtensionContext): void {
   const watcher = new BrainWatcher(scanner.getBrainDir(), () => {
     void refresh();
   });
+  watcher.watchWorkspaceState(stateReader.getDbPath());
+
+  function clearStateRetry(): void {
+    if (stateRetryTimer) {
+      clearTimeout(stateRetryTimer);
+      stateRetryTimer = null;
+    }
+  }
+
+  function scheduleStateRetry(): void {
+    if (disposed || stateRetryTimer || stateRetryCount >= MAX_STATE_RETRIES) {
+      return;
+    }
+    stateRetryCount += 1;
+    stateRetryTimer = setTimeout(() => {
+      stateRetryTimer = null;
+      if (!disposed) {
+        void refresh();
+      }
+    }, STATE_RETRY_DELAY_MS);
+  }
 
   async function refresh(forceFullRescan = false): Promise<void> {
     if (disposed) {
@@ -116,9 +151,21 @@ export function activate(context: vscode.ExtensionContext): void {
     try {
       if (forceFullRescan) {
         scanner.clearCache();
+        stateReader.clearCache();
       }
+
+      const sessionState = await stateReader.read();
+      if (sessionState.kind === 'error') {
+        scheduleStateRetry();
+      } else {
+        clearStateRetry();
+        stateRetryCount = 0;
+        lastGoodWorkspaceSession = sessionState;
+      }
+
       const selection = await scanner.scan(getWorkspaceFolders(), {
         pinnedConversationId,
+        activeWorkspaceSession: lastGoodWorkspaceSession,
         fallbackToLatest: config.fallbackToLatest,
       });
 
@@ -149,6 +196,14 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showInformationMessage('No active Antigravity transcript to open.');
       return;
     }
+    try {
+      await fs.access(transcriptPath);
+    } catch {
+      void vscode.window.showInformationMessage(
+        'Transcript file has not been written yet for this conversation.',
+      );
+      return;
+    }
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(transcriptPath));
     await vscode.window.showTextDocument(doc, { preview: true });
   }
@@ -167,7 +222,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     const items: MenuQuickPickItem[] = [
       {
-        label: `${pinnedConversationId === null ? '$(check) ' : '$(sync) '}Auto-detect (Current Workspace)`,
+        label: `${pinnedConversationId === null ? '$(check) ' : '$(sync) '}Auto-detect (Current Window)`,
         description:
           pinnedConversationId === null
             ? formatTrackingModeLabel(lastSelection.mode)
@@ -264,6 +319,7 @@ export function activate(context: vscode.ExtensionContext): void {
     {
       dispose: () => {
         disposed = true;
+        clearStateRetry();
         watcher.dispose();
       },
     },

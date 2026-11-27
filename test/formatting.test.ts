@@ -28,6 +28,7 @@ function makeConversation(overrides: Partial<ConversationRecord> = {}): Conversa
     isTopLevel: true,
     firstPromptPreview: 'Build a VS Code extension [v1]',
     explicitWorkspaces: [],
+    activeDocPaths: [],
     openDocPaths: [],
     toolCallPaths: [],
     latestUsage: {
@@ -109,6 +110,14 @@ describe('buildStatusBarViewModel', () => {
     expect(vm.tooltipMarkdown).toContain('86.1% hit');
     expect(vm.tooltipMarkdown).toContain('12s ago');
     expect(vm.copySummary).toContain('37.5k (3.8%) of 1M');
+
+    const activeVm = buildStatusBarViewModel(
+      { ...selection, mode: 'auto-active' },
+      BASE_CONFIG,
+      1_700_000_012_000,
+    );
+    expect(activeVm.text).toBe('37.5k (3.8%)');
+    expect(activeVm.tooltipMarkdown).toContain('Auto · Active');
   });
 
   it('prefixes $(pin) when pinned and $(pulse) when showIcon is enabled', () => {

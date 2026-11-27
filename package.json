@@ -1,0 +1,120 @@
+{
+  "name": "antigravity-context-meter",
+  "displayName": "Antigravity Context Meter",
+  "description": "Display live Antigravity IDE conversation context usage in the VS Code status bar.",
+  "version": "0.1.0",
+  "publisher": "liumingjian",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/liumingjian/antigravity-context-meter.git"
+  },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "keywords": [
+    "antigravity",
+    "context",
+    "tokens",
+    "status-bar",
+    "ai"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "antigravityContextMeter.openMenu",
+        "title": "Antigravity Context Meter: Switch or Inspect Conversation"
+      },
+      {
+        "command": "antigravityContextMeter.refresh",
+        "title": "Antigravity Context Meter: Refresh"
+      },
+      {
+        "command": "antigravityContextMeter.resetAuto",
+        "title": "Antigravity Context Meter: Switch to Auto-Detect"
+      },
+      {
+        "command": "antigravityContextMeter.openTranscript",
+        "title": "Antigravity Context Meter: Open Active Transcript"
+      },
+      {
+        "command": "antigravityContextMeter.copySummary",
+        "title": "Antigravity Context Meter: Copy Context Summary"
+      }
+    ],
+    "configuration": {
+      "title": "Antigravity Context Meter",
+      "properties": {
+        "antigravityContextMeter.brainDir": {
+          "type": "string",
+          "default": "~/.gemini/antigravity/brain",
+          "description": "Root directory containing Antigravity conversation folders (<id>/.system_generated/logs/transcript.jsonl). Supports leading ~ expansion."
+        },
+        "antigravityContextMeter.defaultContextWindow": {
+          "type": "number",
+          "default": 1000000,
+          "minimum": 1000,
+          "description": "Fallback context window size in tokens when a model is not matched in built-in defaults or modelContextWindows."
+        },
+        "antigravityContextMeter.modelContextWindows": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 1000
+          },
+          "description": "Override context window token limits by exact model name or model prefix (e.g. {\"gemini-4-neon-xhigh\": 1000000, \"claude-\": 200000})."
+        },
+        "antigravityContextMeter.warningThreshold": {
+          "type": "number",
+          "default": 60,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Context fill percentage at or above which the status bar uses warning yellow styling."
+        },
+        "antigravityContextMeter.dangerThreshold": {
+          "type": "number",
+          "default": 80,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Context fill percentage at or above which the status bar uses high-contrast error red styling."
+        },
+        "antigravityContextMeter.fallbackToLatest": {
+          "type": "boolean",
+          "default": true,
+          "description": "When no conversation matches the current workspace folders, fall back to the most recently active top-level conversation globally."
+        },
+        "antigravityContextMeter.showIcon": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show a leading icon in the status bar item during automatic tracking. Pinned conversations always show a pin icon."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "watch": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "pnpm run typecheck && pnpm run test && pnpm run build",
+    "package": "pnpm run build && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/vscode": "1.100.0",
+    "@vscode/vsce": "^3.4.2",
+    "esbuild": "^0.25.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}
